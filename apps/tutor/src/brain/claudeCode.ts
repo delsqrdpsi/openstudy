@@ -5,13 +5,15 @@ import { join } from "node:path";
 import { dataDir } from "../paths";
 import type { Brain, TurnInput, TurnResult } from "./types";
 import { log } from "../log";
+import { accessArgs, tutorAccess } from "./access";
 
 /**
  * Drives the `claude` CLI in headless mode. One process per turn, resumed by
  * session id, so the conversation and its prompt cache carry over and an
  * interrupt is just killing the current process. Bills to the Claude plan the
- * CLI is logged in with. Runs in an empty directory with no tools so no repo
- * context or CLAUDE.md gets pulled in.
+ * CLI is logged in with. Runs in its own directory so no repo context or
+ * CLAUDE.md gets pulled in. Which tools it gets is set by TUTOR_ACCESS
+ * (see ./access): all of them by default.
  *
  * The directory is the same for every lesson: the CLI files sessions under
  * the directory they were started in, so a saved board can only be resumed
@@ -50,7 +52,7 @@ export class ClaudeCodeBrain implements Brain {
       "--include-partial-messages",
       "--verbose",
       "--strict-mcp-config",
-      "--tools", "",
+      ...accessArgs(tutorAccess()),
       "--model", this.model,
       "--system-prompt-file", systemFile,
     ];
@@ -111,8 +113,11 @@ export class ClaudeCodeBrain implements Brain {
             continue;
           }
           if (msg.type === "stream_event") {
-            const ev = msg.event as { type: string; delta?: { type: string; text?: string } };
-            if (ev.type === "content_block_delta" && ev.delta?.type === "text_delta" && ev.delta.text) {
+            const ev = msg.event as { type: string; delta?: { type: string; text?: string }; content_block?: { type: string } };
+            // Text after a tool call arrives as a new block that does not start on a new line.
+            if (ev.type === "content_block_start" && ev.content_block?.type === "text" && sawText) {
+              onText("\n");
+            } else if (ev.type === "content_block_delta" && ev.delta?.type === "text_delta" && ev.delta.text) {
               sawText = true;
               commit();
               onText(ev.delta.text);
