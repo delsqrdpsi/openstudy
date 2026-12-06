@@ -642,10 +642,12 @@ export class Session {
     }
     if (math && this.autoRun >= 1) this.checkInDue = true; // two math steps in a row without a pause
     if (said < 40) return; // short replies are fine
-    const thin = wrote < said * 0.6;
+    // Show, then tell keeps the board shorter than the speech, but not bare: a long
+    // talk over an unchanged board is a podcast. Under a quarter, with no diagram, is called out.
+    const thin = wrote < said * 0.25 && !diagrams;
     if (!thin) return;
     log.info(`board thin on ${this.id}: said ${said}, wrote ${wrote}, diagrams ${diagrams}`);
-    this.boardNudge = `[Board check on your last turn: you said ${said} words but wrote only ${wrote}${diagrams ? "" : ", and drew no diagram"}. The board must carry what you say. This turn, put each spoken point on the board as a line, step, formula or table row${diagrams ? "" : ", and draw an @svg diagram of the idea's structure"}.]`;
+    this.boardNudge = `[Board check on your last turn: you said ${said} words but wrote only ${wrote} and drew nothing. The student should see what you talk about. This turn, show each idea before you explain it: its term with a short meaning, its step, its formula, or a diagram of how its parts connect.]`;
   }
 
   /**

@@ -1,13 +1,14 @@
 import type { LessonEvent, TurnState } from "@openstudy/shared";
 
 /**
- * Keeps the board in step with the voice. The tutor's events arrive as fast
- * as the model writes them; a person hears them at speaking speed. The pacer
- * queues everything in order and lets it through like a human at a
- * whiteboard would: a spoken line starts when the previous one has been
- * heard, the writing that follows a line flows while that line is spoken
- * (fast enough to finish with it), diagrams and marks land as soon as the
- * line they belong to starts, and "your turn" waits for the voice to stop.
+ * Keeps the board and the voice in step, one at a time. A person can read or
+ * listen, not both, so the pacer never writes while the voice is speaking:
+ * the tutor's events arrive as fast as the model writes them, and the pacer
+ * lets them through in order like a teacher at a whiteboard who writes a
+ * piece, steps back so it can be read, and then explains it. Writing and
+ * diagrams wait for the spoken line before them to end, a spoken line waits
+ * for the writing before it plus a moment to look at it, marks land with the
+ * line that points at them, and "your turn" waits for the voice to stop.
  */
 export type PacedItem = { kind: "event"; event: LessonEvent } | { kind: "turn"; state: TurnState; options?: string[]; auto?: boolean; wait?: boolean };
 
@@ -21,12 +22,20 @@ export interface PacerHooks {
   now?: () => number;
 }
 
-/** Characters per second the pen writes when nothing is being said. */
-export const BASE_RATE = 40;
-/** Pen speed once the voice has moved on and the writing is behind. */
-export const CATCHUP_RATE = 120;
+/** Characters per second the pen writes. The voice is silent while it does. */
+export const WRITE_RATE = 90;
 /** Characters the pen may hold ready while idle, so a new line starts at once. */
 const IDLE_BUDGET = 12;
+/**
+ * After something new lands on the board the voice waits, so the student can
+ * look at it before it is explained: a base, plus time per character written,
+ * within a floor and a ceiling. A diagram, picture or page counts as a fixed amount.
+ */
+export const LOOK_BASE_MS = 700;
+export const LOOK_PER_CHAR_MS = 20;
+export const LOOK_PER_DRAWING_MS = 1500;
+export const LOOK_MIN_MS = 1000;
+export const LOOK_MAX_MS = 4000;
 export const TICK_MS = 50;
 /**
  * The tutor puts a picture up and then talks about it ("See the skater?").
@@ -38,8 +47,6 @@ export const IMAGE_WAIT_MS = 15000;
 
 interface Speaking {
   ended: boolean;
-  startedAt: number;
-  estMs: number;
   cancel: () => void;
   guard: ReturnType<typeof setTimeout> | null;
 }
@@ -53,6 +60,10 @@ export class Pacer {
   /** Pictures placed on the board but not drawn yet, with the time the voice stops waiting for each. */
   private drawing = new Map<string, number>();
   private budget = IDLE_BUDGET;
+  /** What has landed since the voice last spoke: characters written and things drawn. */
+  private shown = { chars: 0, drawings: 0 };
+  /** The voice stays quiet until this time, so what was just written can be looked at. */
+  private lookUntil = 0;
   private lastTick: number;
   private timer: ReturnType<typeof setInterval> | null = null;
   private readonly now: () => number;
@@ -83,7 +94,10 @@ export class Pacer {
       } else {
         this.hooks.apply(item);
         // The lesson was waiting on this picture: look at it before carrying on.
-        if (heldForIt) this.hooks.apply({ kind: "event", event: { type: "focus", id: up.id } });
+        if (heldForIt) {
+          this.hooks.apply({ kind: "event", event: { type: "focus", id: up.id } });
+          this.lookUntil = Math.max(this.lookUntil, this.now() + lookMs(this.shown.chars, Math.max(1, this.shown.drawings)));
+        }
       }
       this.drain();
       return;
@@ -129,7 +143,7 @@ export class Pacer {
     }
   }
 
-  /** Drop everything pending and stop the voice. For interruptions: what was not heard is not shown. */
+  /** Drop everything pending and stop the voice. For a board that is being replaced or handed to another tab. */
   discard(): number {
     this.paused = false;
     this.drawing.clear();
@@ -137,6 +151,29 @@ export class Pacer {
     const dropped = this.queue.length;
     this.queue = [];
     this.budget = IDLE_BUDGET;
+    this.clearLook();
+    this.stopTimer();
+    return dropped;
+  }
+
+  /**
+   * The student stopped the tutor. What belongs to the line they were hearing
+   * lands now, silently: the server keeps everything written up to the next
+   * spoken line, so the board shows the same. From the next spoken line on,
+   * nothing was heard and nothing is shown. Returns how many items were dropped.
+   */
+  cut(): number {
+    this.paused = false;
+    this.drawing.clear();
+    this.endSpeech();
+    const next = this.queue.findIndex((q) => q.kind === "event" && q.event.type === "say");
+    const keep = next === -1 ? this.queue : this.queue.slice(0, next);
+    const dropped = this.queue.length - keep.length;
+    this.queue = [];
+    // Turn changes are not replayed: the caller sets "your turn" and the server confirms it.
+    for (const item of keep) if (item.kind === "event") this.hooks.apply(item);
+    this.budget = IDLE_BUDGET;
+    this.clearLook();
     this.stopTimer();
     return dropped;
   }
@@ -150,6 +187,7 @@ export class Pacer {
     this.queue = [];
     for (const item of items) this.hooks.apply(item);
     this.budget = IDLE_BUDGET;
+    this.clearLook();
     this.stopTimer();
   }
 
@@ -157,11 +195,11 @@ export class Pacer {
   tick() {
     const t = this.now();
     const dt = Math.max(0, t - this.lastTick) / 1000;
-    // The rate is what was needed at the start of the interval, so a long
-    // tick cannot release more than the line's remaining time allows.
-    const rate = this.rate(this.lastTick);
     this.lastTick = t;
-    this.budget = Math.min(this.budget + dt * rate, this.queue.length ? Number.POSITIVE_INFINITY : IDLE_BUDGET);
+    // The pen only earns time while it may write: the voice is quiet and text is next in line.
+    // Otherwise a block held back by a spoken line would land all at once when the line ends.
+    const earned = this.budget + dt * WRITE_RATE;
+    this.budget = this.penIsNext() ? earned : Math.min(earned, IDLE_BUDGET);
     this.drain();
   }
 
@@ -171,22 +209,19 @@ export class Pacer {
     this.queue = [];
   }
 
-  private rate(t: number): number {
-    const s = this.speaking;
-    if (!s) return BASE_RATE;
-    if (s.ended) return CATCHUP_RATE;
-    const left = Math.max(0.25, (s.estMs - (t - s.startedAt)) / 1000);
-    return Math.max(BASE_RATE, this.charsBeforeNextSay() / left);
+  private voiceBusy(): boolean {
+    return !!this.speaking && !this.speaking.ended;
   }
 
-  private charsBeforeNextSay(): number {
-    let n = 0;
-    for (const item of this.queue) {
-      if (item.kind !== "event") continue;
-      if (item.event.type === "say") break;
-      if (item.event.type === "block.append") n += visibleChars(item.event.html);
-    }
-    return n;
+  /** The voice is quiet and the next thing in line is text to write. */
+  private penIsNext(): boolean {
+    const head = this.queue[0];
+    return !this.voiceBusy() && !!head && head.kind === "event" && head.event.type === "block.append";
+  }
+
+  private clearLook() {
+    this.shown = { chars: 0, drawings: 0 };
+    this.lookUntil = 0;
   }
 
   private drain() {
@@ -196,30 +231,45 @@ export class Pacer {
       if (this.waitingForPicture()) break;
       const item = this.queue[0];
       if (item.kind === "turn") {
-        if ((item.state === "waiting" || item.state === "done") && this.speaking && !this.speaking.ended) break;
+        if ((item.state === "waiting" || item.state === "done") && this.voiceBusy()) break;
         this.queue.shift();
         this.hooks.apply(item);
         continue;
       }
       const e = item.event;
       if (e.type === "say") {
-        if (this.speaking && !this.speaking.ended) break;
+        if (this.voiceBusy()) break;
+        // Show, then tell: what was just written gets a moment of quiet before it is explained.
+        if (this.now() < this.lookUntil) break;
         this.queue.shift();
         this.hooks.apply(item);
+        this.clearLook();
         this.startSpeech(e.text);
         continue;
       }
-      if (e.type === "block.append") {
-        const cost = visibleChars(e.html);
-        if (cost > this.budget) break;
-        this.budget -= cost;
+      if (isNewContent(e)) {
+        // Never write while the voice is speaking: the student can read or listen, not both.
+        if (this.voiceBusy()) break;
+        if (e.type === "block.append") {
+          const cost = visibleChars(e.html);
+          if (cost > this.budget) break;
+          this.budget -= cost;
+          this.shown.chars += cost;
+        } else if (e.type === "block.add") {
+          if (e.block.type === "html") this.shown.chars += visibleChars(e.block.html);
+          else this.shown.drawings += 1;
+        }
         this.queue.shift();
         this.hooks.apply(item);
+        this.lookUntil = this.now() + lookMs(this.shown.chars, this.shown.drawings);
+        if (e.type === "block.add" && e.block.type === "image" && e.block.status === "pending") this.drawing.set(e.block.id, this.now() + IMAGE_WAIT_MS);
         continue;
       }
+      // Marks, focus and removals belong to a spoken line. After one they land with it;
+      // before one ("point, then explain") they wait out the look pause and land as the voice starts.
+      if (this.now() < this.lookUntil) break;
       this.queue.shift();
       this.hooks.apply(item);
-      if (e.type === "block.add" && e.block.type === "image" && e.block.status === "pending") this.drawing.set(e.block.id, this.now() + IMAGE_WAIT_MS);
     }
     if (this.queue.length) this.startTimer();
     else this.stopTimer();
@@ -228,7 +278,7 @@ export class Pacer {
   private startSpeech(text: string) {
     this.endSpeech();
     const estMs = this.hooks.estimateMs(text);
-    const s: Speaking = { ended: false, startedAt: this.now(), estMs, cancel: () => {}, guard: null };
+    const s: Speaking = { ended: false, cancel: () => {}, guard: null };
     this.speaking = s;
     let finished = false;
     const done = () => {
@@ -268,6 +318,19 @@ export class Pacer {
     clearInterval(this.timer);
     this.timer = null;
   }
+}
+
+/** Something new to read or look at: text, a diagram, a picture, a page, a section title. Marks that point at what is already there are not. */
+function isNewContent(e: LessonEvent): boolean {
+  if (e.type === "block.append" || e.type === "section") return true;
+  return e.type === "block.add" && e.block.type !== "annotation";
+}
+
+/** How long the voice stays quiet after this much landed on the board. Nothing new, no wait. */
+export function lookMs(chars: number, drawings: number): number {
+  if (chars <= 0 && drawings <= 0) return 0;
+  const ms = LOOK_BASE_MS + chars * LOOK_PER_CHAR_MS + drawings * LOOK_PER_DRAWING_MS;
+  return Math.min(LOOK_MAX_MS, Math.max(LOOK_MIN_MS, ms));
 }
 
 /** Characters a reader sees in a streamed html chunk. Tags cost nothing. */

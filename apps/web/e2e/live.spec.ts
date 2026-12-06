@@ -89,6 +89,8 @@ test("Stop drops events still in flight and leaves 'teaching' at once", async ({
 test("a @wait turn holds for the student; 'go on' continues it without a message to the tutor", async ({ page }) => {
   await openLesson(page, "waiting");
   await expect(chat(page).getByText("Second line.", { exact: true })).toBeVisible({ timeout: 15000 });
+  // The intro has finished playing (the board shows, then the voice explains): typing earlier would cut the tutor off.
+  await expect(page.locator("aside header")).toContainText("your turn", { timeout: 15000 });
   await page.getByLabel("Message the tutor").fill("look");
   await page.getByLabel("Send").click();
   await expect(page.getByRole("button", { name: "Go on" })).toBeVisible({ timeout: 15000 });
@@ -106,6 +108,8 @@ test("a @wait turn holds for the student; 'go on' continues it without a message
 test("typing 'wait' while the tutor talks pauses the lesson instead of cutting it", async ({ page }) => {
   await openLesson(page, "pausing");
   await expect(chat(page).getByText("Second line.", { exact: true })).toBeVisible({ timeout: 15000 });
+  // The intro has finished playing (the board shows, then the voice explains): typing earlier would cut the tutor off.
+  await expect(page.locator("aside header")).toContainText("your turn", { timeout: 15000 });
   await page.getByLabel("Message the tutor").fill("go on");
   await page.getByLabel("Send").click();
   await expect(chat(page).getByText(/Point 1 is here/)).toBeVisible({ timeout: 15000 });

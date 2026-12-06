@@ -132,6 +132,25 @@ describe("session", () => {
     expect(turns().at(-1)!.prompt).toContain("go on");
   });
 
+  it("lets the board stay shorter than the speech, but calls out a long talk over a board that did not change", async () => {
+    const { s } = await teaching();
+    // 60 spoken words over 20 written: show-then-tell keeps the board short, and that is fine.
+    process.env.FAKE_BODY = `@html id=short col=1\n${"term ".repeat(20).trim()}\n@end\n@say ${"word ".repeat(60).trim()}\n@ask\n`;
+    await s.user("go on");
+    process.env.FAKE_BODY = "@say ok\n@ask\n";
+    await s.user("and then?");
+    expect(turns().at(-1)!.prompt).toBe("and then?");
+    // 60 spoken words over 3 written and nothing drawn: a podcast, so the next turn is told to show it.
+    process.env.FAKE_BODY = `@say ${"word ".repeat(60).trim()}\n@html id=small col=1\nthree short words\n@end\n@ask\n`;
+    await s.user("more");
+    process.env.FAKE_BODY = "@say ok\n@ask\n";
+    await s.user("next?");
+    const last = turns().at(-1)!.prompt;
+    expect(last).toContain("Board check");
+    expect(last).toContain("drew nothing");
+    expect(last).toContain("next?");
+  });
+
   it("gives a re-sent block its earlier version back instead of deleting it", async () => {
     process.env.FAKE_BODY = "@say a\n@html id=plan col=0\nv1\n@end\n@ask\n";
     const { s } = make();

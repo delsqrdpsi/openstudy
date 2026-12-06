@@ -386,8 +386,9 @@ export function useLiveSession(opts: { speaker?: Speaker } = {}) {
   const setModel = useCallback((model: string) => send({ type: "model", model }), [send]);
 
   /**
-   * Stop the tutor. Lines not yet heard are dropped here and taken off the
-   * saved board by the server, which answers with removals and one `turn`.
+   * Stop the tutor. Lines not yet heard, and what was written for them, are
+   * dropped here and taken off the saved board by the server, which answers
+   * with removals and one `turn`. What was written for the line being heard stays.
    * Call it before stopping the voice, so the voice's end-of-line cannot
    * start the next queued line.
    */
@@ -395,7 +396,8 @@ export function useLiveSession(opts: { speaker?: Speaker } = {}) {
     clearAuto();
     setHold(null);
     pausedRef.current = false;
-    pacer.current?.discard();
+    // What belongs to the line being heard lands (the server keeps it too); the rest is dropped.
+    pacer.current?.cut();
     gated.current = true;
     setTurn("waiting");
     setOptions([]);
