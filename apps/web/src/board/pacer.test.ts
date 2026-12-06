@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { LessonEvent } from "@openstudy/shared";
-import { LOOK_MAX_MS, LOOK_MIN_MS, Pacer, WRITE_RATE, estimateSpeechMs, lookMs, visibleChars, type PacedItem } from "./pacer";
+import { LOOK_MAX_MS, LOOK_MIN_MS, Pacer, READ_BASE_MS, READ_MAX_MS, READ_MS_PER_VISUAL, WRITE_RATE, estimateSpeechMs, lookMs, readingPauseMs, visibleChars, type PacedItem } from "./pacer";
 
 type Block = Extract<LessonEvent, { type: "block.add" }>["block"];
 const html = (id: string, text = ""): LessonEvent => ({ type: "block.add", block: { id, type: "html", column: 0, html: text } as Block });
@@ -8,6 +8,16 @@ const svg = (id: string): LessonEvent => ({ type: "block.add", block: { id, type
 const mark = (id: string, target: string): LessonEvent => ({ type: "block.add", block: { id, type: "annotation", target, kind: "circle" } as unknown as Block });
 const append = (id: string, text: string): LessonEvent => ({ type: "block.append", id, html: text });
 const say = (text: string): LessonEvent => ({ type: "say", text });
+
+describe("readingPauseMs", () => {
+  it("rests a breath after a bare transition, longer after a full board, and never past the cap", () => {
+    expect(readingPauseMs({ chars: 0, visuals: 0 })).toBe(READ_BASE_MS);
+    const text = readingPauseMs({ chars: 300, visuals: 0 });
+    expect(text).toBeGreaterThan(READ_BASE_MS + 3000);
+    expect(readingPauseMs({ chars: 300, visuals: 1 })).toBe(text + READ_MS_PER_VISUAL);
+    expect(readingPauseMs({ chars: 5000, visuals: 4 })).toBe(READ_MAX_MS);
+  });
+});
 
 function setup() {
   let t = 0;

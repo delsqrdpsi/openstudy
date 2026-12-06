@@ -1,15 +1,18 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { CARRY_ON_MS, useLiveSession, type Offer, type Speaker } from "@/board/useLiveSession";
+import { goOnRequest, paceRequest, pauseRequest } from "@openstudy/shared";
+import { useLiveSession, type Offer, type Speaker } from "@/board/useLiveSession";
 import { isBoardId, newBoardId } from "@/board/liveProtocol";
 import { useVoice } from "@/board/useVoice";
 import { LessonShell } from "@/board/LessonShell";
 import { UsageBadge } from "@/board/UsageBadge";
 import { useBrainModels } from "@/board/useBrainModels";
 
-/** Remembers whether the lesson carries on by itself between steps ("1") or waits for Next ("0", the default). */
-const CARRY_ON_KEY = "openstudy.carryOn";
+const RATE_KEY = "openstudy.speechRate";
+/** Aura-2's range; the browser voice takes the same so the slider means one thing. */
+const RATE_MIN = 0.7;
+const RATE_MAX = 1.5;
 
 /** A live lesson. The intake (topic and materials) arrives from the home page. */
 export function LiveView() {
@@ -24,20 +27,7 @@ export function LiveView() {
   });
   const { speak, estimate } = voice;
   const speaker = useMemo<Speaker>(() => ({ speak, estimateMs: estimate }), [speak, estimate]);
-  // Between steps the lesson waits for the student by default; they can let it carry on by itself instead.
-  const [carryOn, setCarryOn] = useState(false);
-  useEffect(() => {
-    let saved: string | null = null;
-    try {
-      saved = window.localStorage.getItem(CARRY_ON_KEY);
-    } catch {
-      /* storage unavailable */
-    }
-    // Reads browser-only state once after hydration, so the server and first client render agree.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (saved === "1") setCarryOn(true);
-  }, []);
-  const live = useLiveSession({ speaker, carryOn });
+  const live = useLiveSession({ speaker });
   const { models } = useBrainModels();
   useEffect(() => {
     liveRef.current = live;
@@ -68,18 +58,6 @@ export function LiveView() {
     return () => window.removeEventListener("keydown", onKey);
   }, [togglePause]);
 
-  const toggleCarryOn = useCallback(() => {
-    const on = !carryOn;
-    setCarryOn(on);
-    try {
-      window.localStorage.setItem(CARRY_ON_KEY, on ? "1" : "0");
-    } catch {
-      /* storage unavailable */
-    }
-    // Switched on while the tutor is already waiting: go on now.
-    if (on) liveRef.current?.next();
-  }, [carryOn]);
-
   // Stop: the lesson drops what is queued first, then the voice stops. In the
   // other order the voice's end-of-line would start the next queued line.
   // Stopping also ends a pause.
@@ -92,14 +70,36 @@ export function LiveView() {
     (text: string) => {
       const l = liveRef.current;
       if (!l) return;
+      const busy = l.turn === "thinking" || l.turn === "speaking";
+      if (busy && pauseRequest(text)) {
+        // "Wait" or "slow down" over the tutor holds the lesson where it is rather
+        // than cutting it off: nothing is lost, and play (or "go on") carries on
+        // from the same word. A slow-down is also kept for the rest of the lesson.
+        pauseVoice();
+        l.pause();
+        l.pace(text, paceRequest(text) === "slow");
+        return;
+      }
+      if (goOnRequest(text)) {
+        // A bare "ok" or "go on" is the go-ahead, not an answer: un-pause, or end a wait.
+        if (paused) {
+          resumeVoice();
+          l.resume();
+          return;
+        }
+        if (l.hold) {
+          l.goOn();
+          return;
+        }
+      }
       // Answering while the tutor is still going cuts it off, the same as Stop, so
       // what was not heard comes off the board. Speaking or typing while paused
       // un-pauses: the student has moved on.
-      if (l.turn === "thinking" || l.turn === "speaking") l.interrupt();
+      if (busy) l.interrupt();
       l.say(text);
       stopVoice();
     },
-    [stopVoice],
+    [stopVoice, pauseVoice, resumeVoice, paused],
   );
   useEffect(() => {
     sayRef.current = say;
@@ -145,11 +145,11 @@ export function LiveView() {
       window.removeEventListener("keydown", onGesture, true);
     };
   }, [sound, startSound]);
-  const { hold } = live;
+  const { holdBack } = live;
   const waitingForSound = sound === "unknown" || (sound === "locked" && !voice.muted);
   useEffect(() => {
-    hold(waitingForSound);
-  }, [hold, waitingForSound]);
+    holdBack(waitingForSound);
+  }, [holdBack, waitingForSound]);
 
   useEffect(() => {
     if (started.current) return;
@@ -200,6 +200,27 @@ export function LiveView() {
     window.history.replaceState(null, "", `/live?${q.toString()}`);
   }, [boardId]);
 
+  // The speed is remembered across lessons, for whichever voice is in use.
+  const { setRate, provider } = voice;
+  useEffect(() => {
+    let saved = NaN;
+    try {
+      saved = Number(window.localStorage.getItem(RATE_KEY));
+    } catch {
+      /* storage unavailable */
+    }
+    // Applied once the voice is known, so the saved speed reaches the hosted voice too.
+    if (saved >= RATE_MIN && saved <= RATE_MAX) setRate(saved);
+  }, [setRate, provider]);
+  const onRate = (r: number) => {
+    setRate(r);
+    try {
+      window.localStorage.setItem(RATE_KEY, String(r));
+    } catch {
+      /* storage unavailable */
+    }
+  };
+
   // The speed popover closes on Escape and gives focus back to its button.
   useEffect(() => {
     if (!showVoiceMenu) return;
@@ -234,16 +255,18 @@ export function LiveView() {
       state={live.state}
       turn={live.turn}
       transcript={live.transcript}
+      options={live.options}
       writingId={live.writingId}
       statusNote={note}
       onSay={say}
       onInterrupt={interrupt}
-      onNext={live.awaitingNext && !paused && !live.superseded ? live.next : null}
       caption={voice.caption}
       boardId={live.info?.id ?? null}
       paused={paused}
       hearing={voice.listening && voice.heard ? voice.heard : null}
       notices={notices}
+      hold={live.hold}
+      onGoOn={live.goOn}
       inputControls={
         <button
           type="button"
@@ -287,31 +310,23 @@ export function LiveView() {
               <SpeakerIcon off={voice.muted} />
             </button>
             <button
-              className={`ui-btn${carryOn ? " is-on" : ""}`}
-              onClick={toggleCarryOn}
-              title={carryOn ? `Carries on by itself ${CARRY_ON_MS / 1000} seconds after each step. Click to wait for Next instead.` : "Waits for Next after each step. Click to let the lesson carry on by itself."}
-              aria-label="Carry on by itself between steps"
-              aria-pressed={carryOn}
+              ref={speedButton}
+              className="ui-btn"
+              onClick={() => setShowVoiceMenu((v) => !v)}
+              aria-label="Voice settings"
+              title="Speech speed"
+              aria-expanded={showVoiceMenu}
+              aria-controls="voice-speed"
             >
-              <CarryOnIcon />
+              {voice.rate.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}×
             </button>
-            {voice.provider === "browser" && (
-              <button
-                ref={speedButton}
-                className="ui-btn"
-                onClick={() => setShowVoiceMenu((v) => !v)}
-                aria-label="Voice settings"
-                title="Speech speed"
-                aria-expanded={showVoiceMenu}
-                aria-controls="voice-speed"
-              >
-                {voice.rate.toFixed(2).replace(/0+$/, "").replace(/\.$/, "")}×
-              </button>
-            )}
-            {showVoiceMenu && voice.provider === "browser" && (
+            {showVoiceMenu && (
               <div id="voice-speed" className="ui-card absolute bottom-12 left-0 flex items-center gap-2 p-2 text-[12px]">
                 <span>Speed</span>
-                <input type="range" min={0.7} max={1.6} step={0.05} value={voice.rate} onChange={(e) => voice.setRate(Number(e.target.value))} aria-label="Speech speed" />
+                <input type="range" min={RATE_MIN} max={RATE_MAX} step={0.05} value={voice.rate} onChange={(e) => onRate(Number(e.target.value))} aria-label="Speech speed" />
+                <button type="button" className="ui-btn px-2" onClick={() => onRate(1)} title="Back to normal speed">
+                  1×
+                </button>
               </div>
             )}
           </div>
@@ -369,15 +384,6 @@ function PauseIcon() {
     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
       <rect x="6" y="5" width="4" height="14" rx="1" />
       <rect x="14" y="5" width="4" height="14" rx="1" />
-    </svg>
-  );
-}
-
-function CarryOnIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-      <path d="M4 5v14l9-7z" />
-      <path d="M13 5v14l9-7z" />
     </svg>
   );
 }
