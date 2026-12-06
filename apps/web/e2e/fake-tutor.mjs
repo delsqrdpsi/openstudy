@@ -72,6 +72,19 @@ wss.on("connection", (ws) => {
       boards[board].log.push({ kind: "user", text: m.text });
       save();
       send({ type: "turn", state: "thinking" });
+      if (m.text === "diagram") {
+        // A diagram built in two steps, then a circle pointed at one of its parts by label.
+        const box = (x, label) => `<rect x="${x}" y="80" width="70" height="36" stroke="#222222" fill="none"/><text x="${x + 14}" y="103" font-size="14">${label}</text>`;
+        const svg = (parts) => `<svg viewBox="0 0 300 200">${parts}</svg>`;
+        const block = (parts) => ({ id: "decide", type: "svg", column: 1, svg: svg(parts), width: 300, height: 200, caption: "How it picks a move" });
+        emit({ type: "block.add", block: block(box(10, "state")) });
+        emit({ type: "say", text: "First the state." });
+        emit({ type: "block.add", block: block(box(10, "state") + '<line x1="80" y1="98" x2="120" y2="98" stroke="#222222"/>' + box(120, "policy")) });
+        emit({ type: "block.add", block: { id: "ann_policy", type: "annotation", target: "decide", kind: "circle", match: "policy" } });
+        emit({ type: "say", text: "Then the policy." });
+        send({ type: "turn", state: "waiting" });
+        return;
+      }
       if (m.text === "look") {
         // A @wait turn: one line and a block, then the tutor holds for the student.
         emit({ type: "say", text: "Take a look at this." });

@@ -76,6 +76,8 @@ export class ProtocolParser {
   private buf = "";
   private mode: Mode = { kind: "idle" };
   private seen = new Set<string>();
+  /** Diagrams drawn in this turn: sending one again builds it up in place. */
+  private diagrams = new Set<string>();
   private readonly existing: Set<string>;
   /** Part of the current line was already streamed, so the rest is content, never a command. */
   private midLine = false;
@@ -198,7 +200,11 @@ export class ProtocolParser {
       case "svg":
       case "motion": {
         this.closeOpen();
-        const id = this.uniqueId(attrs.id);
+        // A diagram sent again in the same turn is the next step of building it:
+        // it replaces itself. Any other repeated id in a turn gets a suffix.
+        const again = attrs.id ? slugId(attrs.id) : "";
+        const id = again && this.diagrams.has(again) ? again : this.uniqueId(attrs.id);
+        this.diagrams.add(id);
         this.mode = { kind: "svg", id, column: num(attrs.col), caption: attrs.caption, buf: "", motion: name === "motion" };
         return;
       }
@@ -290,7 +296,8 @@ export class ProtocolParser {
   /**
    * The id the model asked for. Re-using an id from an earlier turn replaces
    * that block (how the plan gets its check marks); within one turn a repeat
-   * gets a suffix. No id at all means a fresh one.
+   * gets a suffix, except a diagram sent again (see "svg"). No id at all means
+   * a fresh one.
    */
   private uniqueId(id: string | undefined): string {
     if (!id) return this.freshId("block");

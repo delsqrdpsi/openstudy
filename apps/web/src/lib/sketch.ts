@@ -64,7 +64,7 @@ export function sketchSvg(svgText: string, opts: SketchOptions = {}): string {
   text.setAttribute("data-wb", "text");
   text.setAttribute("data-fade", "");
 
-  walk(src, geom, text, rc);
+  walk(src, geom, text, rc, new Map());
   out.appendChild(geom);
   out.appendChild(text);
   // Belt and braces: the result is set as innerHTML, so it goes through the
@@ -72,12 +72,39 @@ export function sketchSvg(svgText: string, opts: SketchOptions = {}): string {
   return DOMPurify.sanitize(new XMLSerializer().serializeToString(out), { USE_PROFILES: { svg: true, svgFilters: true } });
 }
 
-function walk(node: Element, geom: SVGGElement, text: SVGGElement, rc: RoughSVG) {
+/**
+ * Each part of a diagram carries a key made from what the tutor wrote for it,
+ * so when the same diagram is sent again with more parts the board can tell
+ * which parts are new and draw only those. Two identical parts get #1, #2.
+ */
+function partKey(el: Element, seen: Map<string, number>): string {
+  const attrs = Array.from(el.attributes)
+    .map((a) => `${a.name}=${a.value}`)
+    .sort()
+    .join(" ");
+  const base = hash(`${el.nodeName.toLowerCase()} ${attrs} ${el.textContent ?? ""}`);
+  const n = (seen.get(base) ?? 0) + 1;
+  seen.set(base, n);
+  return `${base}#${n}`;
+}
+
+function hash(s: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
+}
+
+/** Closed shapes a label can sit inside; a mark on that label circles the shape. */
+const CLOSED = new Set(["rect", "circle", "ellipse", "polygon"]);
+
+function walk(node: Element, geom: SVGGElement, text: SVGGElement, rc: RoughSVG, keys: Map<string, number>) {
   for (const child of Array.from(node.children)) {
     const name = child.nodeName.toLowerCase();
     if (name === "script" || name === "foreignobject" || name === "image" || name === "a") continue;
     if (name === "text") {
-      text.appendChild(cleanText(child));
+      const t = cleanText(child);
+      t.setAttribute("data-k", partKey(child, keys));
+      text.appendChild(t);
       continue;
     }
     if (name === "g" || name === "svg") {
@@ -85,7 +112,7 @@ function walk(node: Element, geom: SVGGElement, text: SVGGElement, rc: RoughSVG)
       copyTransform(child, gg);
       const tg = document.createElementNS("http://www.w3.org/2000/svg", "g");
       copyTransform(child, tg);
-      walk(child, gg, tg, rc);
+      walk(child, gg, tg, rc, keys);
       if (gg.childNodes.length) geom.appendChild(gg);
       if (tg.childNodes.length) text.appendChild(tg);
       continue;
@@ -94,6 +121,8 @@ function walk(node: Element, geom: SVGGElement, text: SVGGElement, rc: RoughSVG)
     const drawn = drawShape(child, rc);
     if (drawn) {
       copyTransform(child, drawn);
+      drawn.setAttribute("data-k", partKey(child, keys));
+      if (CLOSED.has(name)) drawn.setAttribute("data-closed", "");
       geom.appendChild(drawn);
     }
   }

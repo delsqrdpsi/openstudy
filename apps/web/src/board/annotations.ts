@@ -118,6 +118,48 @@ export function measureMatch(root: HTMLElement, match: string, scale: number): R
   return mergeLineRects(rects);
 }
 
+/**
+ * A mark on a diagram names a part by its label ("actor"). The label is found
+ * among the diagram's text, and a circle goes round the box or shape the label
+ * sits in, so it lands on the part being talked about, not on a rough area of
+ * the drawing. Highlights and underlines stay on the label itself. Null when no
+ * label matches, so the caller can fall back to plain text matching.
+ */
+export function measureDiagramPart(root: HTMLElement, match: string, scale: number, kind: "highlight" | "circle" | "underline"): Rect[] | null {
+  const svg = root.querySelector("svg");
+  if (!svg) return null;
+  const base = root.getBoundingClientRect();
+  const local = (r: DOMRect): Rect => ({ x: (r.left - base.left) / scale, y: (r.top - base.top) / scale, w: r.width / scale, h: r.height / scale });
+  const label = Array.from(svg.querySelectorAll("text")).find((t) => findMatch(t.textContent ?? "", match));
+  if (!label) return null;
+  const box = local(label.getBoundingClientRect());
+  if (box.w < 1 || box.h < 1) return null;
+  if (kind !== "circle") return [box];
+  const shapes = Array.from(svg.querySelectorAll("[data-closed]")).map((el) => local(el.getBoundingClientRect()));
+  const part = enclosingPart(box, shapes);
+  return [part ? union([part, box]) : box];
+}
+
+/**
+ * The smallest closed shape a label sits in: it holds the label's centre and
+ * most of the label. Shapes that hold the whole diagram (a frame round
+ * everything) are as good as none, but the smallest wins, so they lose to the
+ * label's own box.
+ */
+export function enclosingPart(label: Rect, shapes: readonly Rect[]): Rect | null {
+  const cx = label.x + label.w / 2;
+  const cy = label.y + label.h / 2;
+  let best: Rect | null = null;
+  for (const s of shapes) {
+    if (cx < s.x || cx > s.x + s.w || cy < s.y || cy > s.y + s.h) continue;
+    const ox = Math.max(0, Math.min(label.x + label.w, s.x + s.w) - Math.max(label.x, s.x));
+    const oy = Math.max(0, Math.min(label.y + label.h, s.y + s.h) - Math.max(label.y, s.y));
+    if (ox * oy < 0.6 * label.w * label.h) continue;
+    if (!best || s.w * s.h < best.w * best.h) best = s;
+  }
+  return best;
+}
+
 /** Merge rects that sit on the same line (inline children produce several). */
 function mergeLineRects(rects: Rect[]): Rect[] {
   const out: Rect[] = [];

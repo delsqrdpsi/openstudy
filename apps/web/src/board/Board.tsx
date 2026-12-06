@@ -9,7 +9,7 @@ import { ImageBlock } from "./blocks/ImageBlock";
 import { EmbedBlock } from "./blocks/EmbedBlock";
 import { PageBlock } from "./blocks/PageBlock";
 import { AnnotationLayer } from "./blocks/AnnotationLayer";
-import { finishStrokes, planStrokes, renderStrokes, type StrokePlan } from "./strokes";
+import { finishStrokes, newParts, planStrokes, renderStrokes, type StrokePlan } from "./strokes";
 import { sameList } from "./annotations";
 
 export interface BoardHandle {
@@ -198,17 +198,37 @@ export const Board = forwardRef<BoardHandle, Props>(function Board({ state, writ
 
   // New diagrams and annotations get drawn on. Before the next paint so nothing flashes.
   const seen = useRef<Set<string> | null>(null);
+  /** The parts each diagram on the board has, by key, so a diagram sent again draws only what it added. */
+  const parts = useRef(new Map<string, Set<string>>());
   useLayoutEffect(() => {
     const drawable = state.blocks.filter((b) => b.type === "svg" || b.type === "annotation");
+    const world = worldRef.current;
+    // A diagram built up step by step: the tutor sends it again with the same id and
+    // more parts. The parts it had are already drawn; only the new ones are drawn on.
+    if (world && seen.current) {
+      for (const b of drawable) {
+        if (b.type !== "svg" || b.motion || !seen.current.has(b.id)) continue;
+        const svg = world.querySelector(`[data-item-id="${CSS.escape(b.id)}"] svg`);
+        if (!svg) continue;
+        const els = Array.from(svg.querySelectorAll<SVGElement>("[data-k]"));
+        const keys = els.map((el) => el.getAttribute("data-k") ?? "");
+        const known = parts.current.get(b.id);
+        const added = new Set(newParts(keys, known));
+        parts.current.set(b.id, new Set(keys));
+        if (added.size) plans.current.push({ plan: planStrokes(els.filter((el) => added.has(el.getAttribute("data-k") ?? ""))), started: 0 });
+      }
+    }
     if (!seen.current) {
       // First paint (or a reopened board): everything is already drawn.
       seen.current = new Set(drawable.map((b) => b.id));
       return;
     }
-    const world = worldRef.current;
     if (!world) return;
     const fresh = drawable.filter((b) => !seen.current!.has(b.id));
-    if (!fresh.length) return;
+    if (!fresh.length) {
+      if (plans.current.length) runPlans();
+      return;
+    }
     if (fresh.length > 4) {
       // A replay, not a tutor drawing: land it all at once.
       for (const b of fresh) seen.current.add(b.id);

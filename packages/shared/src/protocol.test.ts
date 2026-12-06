@@ -69,6 +69,18 @@ describe("protocol", () => {
     expect(events.at(-1)).toEqual({ type: "say", text: "Just talking." });
   });
 
+  it("builds a diagram sent again in the same turn in place, and still suffixes any other repeat", () => {
+    const svg = (parts: string) => `<svg viewBox="0 0 300 200">${parts}</svg>`;
+    const one = '<rect x="1" y="1" width="9" height="9"/>';
+    const two = one + '<line x1="10" y1="5" x2="20" y2="5"/>';
+    const { events } = parseProtocol(
+      `@svg id=loop col=1 caption="Loop"\n${svg(one)}\n@end\n@say First part.\n@svg id=loop col=1 caption="Loop"\n${svg(two)}\n@end\n@html id=loop col=0\ntext\n@end\n`,
+    );
+    const adds = events.flatMap((e) => (e.type === "block.add" ? [e.block] : []));
+    expect(adds.map((b) => b.id)).toEqual(["loop", "loop", "loop_2"]);
+    expect(adds[1]).toMatchObject({ type: "svg", svg: svg(two) });
+  });
+
   it("strips board markup from spoken lines", () => {
     const { events } = parseProtocol("@say These are the <b>Actor</b> &amp; the <i>Critic</i>.\nwhen x<y the **loop**<br>stops\n@say <b></b>\n");
     expect(events).toEqual([
