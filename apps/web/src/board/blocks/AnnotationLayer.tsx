@@ -2,7 +2,7 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import type { AnnotationBlock } from "@openstudy/shared";
 import { ANNOTATION_COLORS } from "@openstudy/shared";
-import { hashId, markerPath, measureMatch, rectsForBoxes, sameList, seeded, union, wavyUnderline, wobblyEllipse, type Rect } from "../annotations";
+import { hashId, markerPath, measureDiagramPart, measureMatch, rectsForBoxes, sameList, seeded, union, wavyUnderline, wobblyEllipse, type Rect } from "../annotations";
 import type { TextBox } from "@openstudy/shared";
 
 interface Props {
@@ -63,7 +63,7 @@ function AnnotationLayerView({ annotations, targetEl, version, boxes }: Props) {
       let rects: Rect[] = [];
       if (a.region) rects = [{ x: f.x + a.region.x * f.w, y: f.y + a.region.y * f.h, w: a.region.w * f.w, h: a.region.h * f.h }];
       else if (a.match && boxes) rects = rectsForBoxes(boxes, a.match, f.w, f.h).map((r) => ({ ...r, x: r.x + f.x, y: r.y + f.y }));
-      else if (a.match) rects = measureMatch(targetEl, a.match, scale);
+      else if (a.match) rects = measureDiagramPart(targetEl, a.match, scale, a.kind) ?? measureMatch(targetEl, a.match, scale);
       // No match: skip the mark. A highlight over the whole block is worse than none.
       if (!rects.length) continue;
       const rnd = seeded(hashId(a.id));

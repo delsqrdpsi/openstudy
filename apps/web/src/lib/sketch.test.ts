@@ -2,6 +2,32 @@
 import { describe, expect, it } from "vitest";
 import { motionSvg, sketchSvg } from "./sketch";
 
+describe("diagram parts", () => {
+  const parts = (svg: string) => {
+    const host = document.createElement("div");
+    host.innerHTML = svg;
+    return Array.from(host.querySelectorAll<SVGElement>("[data-k]")).map((el) => ({ k: el.getAttribute("data-k"), html: el.outerHTML, closed: el.hasAttribute("data-closed") }));
+  };
+  const step1 = '<svg viewBox="0 0 300 200"><rect x="10" y="80" width="60" height="30"/><text x="20" y="100">state</text></svg>';
+  const step2 = '<svg viewBox="0 0 300 200"><rect x="10" y="80" width="60" height="30"/><text x="20" y="100">state</text><line x1="70" y1="95" x2="120" y2="60"/><rect x="120" y="40" width="60" height="30"/><text x="130" y="60">actor</text></svg>';
+
+  it("keeps every part of a diagram as it was when the same diagram comes back with more parts", () => {
+    const a = parts(sketchSvg(step1, { seed: 5 }));
+    const b = parts(sketchSvg(step2, { seed: 5 }));
+    expect(a).toHaveLength(2);
+    expect(b).toHaveLength(5);
+    // Same keys and the same hand-drawn strokes for the parts already there, so only the new ones get drawn.
+    for (const p of a) expect(b.find((q) => q.k === p.k)?.html).toBe(p.html);
+    expect(b.filter((q) => !a.some((p) => p.k === q.k))).toHaveLength(3);
+  });
+
+  it("tells two identical parts apart, and marks the shapes a label can sit in", () => {
+    const twice = parts(sketchSvg('<svg viewBox="0 0 10 10"><line x1="0" y1="0" x2="5" y2="5"/><line x1="0" y1="0" x2="5" y2="5"/><circle cx="5" cy="5" r="2"/></svg>'));
+    expect(new Set(twice.map((p) => p.k)).size).toBe(3);
+    expect(twice.map((p) => p.closed)).toEqual([false, false, true]);
+  });
+});
+
 describe("svg sanitizing", () => {
   it("drops event handlers from sketched text", () => {
     const out = sketchSvg('<svg viewBox="0 0 10 10"><text x="1" y="2" onclick="alert(1)" onmouseover="x()">hi</text></svg>');

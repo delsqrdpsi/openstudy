@@ -247,3 +247,34 @@ test("chat stays where the student scrolled during playback", async ({ page }) =
   await page.waitForTimeout(4000);
   expect(await list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(80);
 });
+
+test("a diagram built in two steps stays one diagram, and a circle on a label goes round that part", async ({ page }) => {
+  await openLesson(page, "diagrams");
+  await expect(chat(page).getByText("Second line.", { exact: true })).toBeVisible({ timeout: 15000 });
+  await expect(page.locator("aside header")).toContainText("your turn", { timeout: 15000 });
+  await page.getByLabel("Message the tutor").fill("diagram");
+  await page.getByLabel("Send").click();
+  await expect(chat(page).getByText("Then the policy.", { exact: true })).toBeVisible({ timeout: 20000 });
+  const item = page.locator('[data-item-id="decide"]');
+  await expect(item).toHaveCount(1);
+  await expect(item.locator("svg text")).toHaveText(["state", "policy"]);
+  const circle = page.locator('[data-anno-id="ann_policy"]');
+  await expect(circle).toHaveCount(1);
+  // Let the pen finish, then compare where the circle went with where the policy box is.
+  await page.waitForTimeout(1500);
+  const shapes = await page.evaluate(() => {
+    const box = (el: Element | null) => {
+      const r = el!.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height };
+    };
+    const svg = document.querySelector('[data-item-id="decide"] svg')!;
+    const closed = Array.from(svg.querySelectorAll("[data-closed]"));
+    return { ring: box(document.querySelector('[data-anno-id="ann_policy"]')), state: box(closed[0]), policy: box(closed[1]) };
+  });
+  const centre = (r: { x: number; y: number; w: number; h: number }) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
+  // The ring is centred on the policy box, and does not reach the state box.
+  expect(Math.abs(centre(shapes.ring).x - centre(shapes.policy).x)).toBeLessThan(10);
+  expect(Math.abs(centre(shapes.ring).y - centre(shapes.policy).y)).toBeLessThan(10);
+  expect(shapes.ring.x).toBeGreaterThan(shapes.state.x + shapes.state.w);
+  expect(shapes.ring.w).toBeGreaterThan(shapes.policy.w);
+});

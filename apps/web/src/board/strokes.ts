@@ -71,7 +71,8 @@ export function planStrokes(roots: Element[], opts: PlanOptions = {}): StrokePla
       strokes.push({ el, kind: "stroke", len, box: null });
     }
     for (const f of Array.from(root.querySelectorAll<SVGElement>("[data-fade]"))) fades.push(f);
-    if (root instanceof SVGElement && root.hasAttribute("data-fade")) fades.push(root);
+    // A label added to a diagram that is already up fades in like the diagram's other labels.
+    if (root instanceof SVGElement && root.closest("[data-fade]")) fades.push(root);
   }
 
   const totalLen = strokes.reduce((n, s) => n + s.len, 0);
@@ -156,4 +157,14 @@ function safeBBox(el: SVGElement): DOMRect | null {
 
 function clamp(n: number) {
   return n < 0 ? 0 : n > 1 ? 1 : n;
+}
+
+/**
+ * The parts of a diagram to draw on when it comes back with the same id: the
+ * ones whose key was not there before. On first sight there is nothing to
+ * compare with, so nothing (the whole diagram is drawn, or was already up).
+ */
+export function newParts(keys: readonly string[], known: ReadonlySet<string> | undefined): string[] {
+  if (!known) return [];
+  return keys.filter((k) => !known.has(k));
 }
