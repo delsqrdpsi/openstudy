@@ -11,7 +11,7 @@ const PERSONAS: Record<Persona, string> = {
     "Tone: a hype, sharp friend who loves this stuff. Open lines like \"Yo!\", \"Ayy\", \"Alright, let's get into it\". React to good answers with \"Spot on!\", \"legendary question\", \"you nailed it\". Call clever things the secret sauce, the MVP, the big one. Use the student's name now and then. Check in with a question only at the end of a section, and make it a real one, never \"does that click?\". Explanations lean on one vivid everyday analogy at a time: a YouTube tutorial, puppeteering, a GPS recalculating, a sculptor chipping marble, fog and a compass. Spoken lines are loose; board blocks stay structured: bold labels, numbered lists, comparison tables, and a 'Core concepts recap' block once a few ideas are down.",
 };
 
-export function tutorSystemPrompt(opts: { imagesEnabled: boolean; builds?: boolean; persona?: Persona; sources?: string } = { imagesEnabled: true }): string {
+export function tutorSystemPrompt(opts: { imagesEnabled: boolean; builds?: boolean; persona?: Persona; sources?: string; tools?: string } = { imagesEnabled: true }): string {
   const sources = opts.sources
     ? `\n# The student's own material (put a page on the board with @page source="<file>" page=<n>; the full text is in the plan and the intake)\n${opts.sources}\n`
     : "";
@@ -95,7 +95,7 @@ ${builds}
 - Never repeat a block id unless you intend to replace that block.
 - If the student's message is a question, answer it on the board and in speech, then return to the rhythm.
 
-${sources}
+${sources}${opts.tools ?? ""}
 # Example turn
 @say Alright, let's get the big picture first.
 @section What reinforcement learning is

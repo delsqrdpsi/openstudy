@@ -10,6 +10,7 @@ import {
   type TurnState,
 } from "@openstudy/shared";
 import { createBrain, type Brain, type TurnResult } from "./brain";
+import { accessPrompt, tutorAccess } from "./brain/access";
 import type { ImageBackend } from "./images";
 import type { Store } from "./store";
 import { LessonEventSchema, LessonPlanSchema } from "@openstudy/shared";
@@ -622,7 +623,7 @@ export class Session {
       const seed = await this.seedFor();
       if (seed) prompt = `${seed}\n\n${prompt}`;
       result = await this.brain.turn({
-        system: tutorSystemPrompt({ imagesEnabled: !!this.images, builds: anatomyInstalled(), sources: sourcesForPrompt(this.sources) }),
+        system: tutorSystemPrompt({ imagesEnabled: !!this.images, builds: anatomyInstalled(), sources: sourcesForPrompt(this.sources), tools: this.brain.name === "claude-code" ? accessPrompt(tutorAccess()) : "" }),
         userText: prompt,
         signal,
         onText: (t) => parser.feed(t),
