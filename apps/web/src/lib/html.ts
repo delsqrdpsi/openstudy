@@ -22,13 +22,17 @@ export function renderBoardHtml(html: string): string {
 /**
  * A math span must look like math. The tutor writes money too ("$120 today
  * ... $100 next year"), and a naive $...$ match would swallow the words
- * and tags in between and render them as formulas.
+ * and tags in between and render them as formulas. The rule is the one
+ * Markdown tools use: math hugs its dollars. "$r = 2$" is math; a span that
+ * starts or ends with a space ("$5 or $10", or the gap between two formulas)
+ * is not, and neither is one whose closing dollar runs into a digit ("$5-$10").
  */
-function looksLikeMath(tex: string): boolean {
-  if (tex.length > 160) return false;
-  if (/[<>]/.test(tex)) return false; // spans a tag
-  if (/^\s*\d[\d,.]*[kKmM]?\s+[A-Za-z]/.test(tex)) return false; // "120 next year": a price, then words
-  if (/^\s*\d[\d,.]*[kKmM]?\s*$/.test(tex)) return false; // "$100$" is a price written twice, not a formula
+function looksLikeMath(tex: string, after: string): boolean {
+  if (!tex || tex.length > 160) return false;
+  if (/[<>\n]/.test(tex)) return false; // spans a tag or a line
+  if (/^\s|\s$/.test(tex)) return false; // math hugs its dollars
+  if (/\d/.test(after)) return false; // the "closing" dollar is the start of the next price
+  if (/^\d[\d,.]*[kKmM]?\s+[A-Za-z]/.test(tex)) return false; // "120 next year": a price, then words
   return true;
 }
 
@@ -36,6 +40,9 @@ export function renderMath(html: string): string {
   // Display math first, then inline. A $ that does not open real math (a price,
   // or a span that crosses a tag) stays a plain $, and the scan moves on one
   // character, so a closing $ can still open the next span: "$10k ... $\\Rightarrow$".
+  // A number on its own is math like any other ("$0.10$"): treating it as a price
+  // used to flip every later dollar on the line, so the words between two
+  // formulas were set as math and the formulas shown as raw text.
   const ESC = "\u0000";
   const withDisplay = html.replace(/\\\$/g, ESC).replace(/\$\$([^$]+?)\$\$/g, (_, tex) => tryKatex(tex, true));
   let out = "";
@@ -48,7 +55,7 @@ export function renderMath(html: string): string {
     }
     const close = withDisplay.indexOf("$", open + 1);
     const tex = close === -1 ? "" : withDisplay.slice(open + 1, close);
-    if (close !== -1 && !tex.includes("\n") && looksLikeMath(tex)) {
+    if (close !== -1 && looksLikeMath(tex, withDisplay.charAt(close + 1))) {
       out += withDisplay.slice(i, open) + tryKatex(tex, false);
       i = close + 1;
     } else {

@@ -46,7 +46,8 @@ function AnnotationLayerView({ annotations, targetEl, version, boxes }: Props) {
       const color = a.color ?? ANNOTATION_COLORS[a.kind];
       if (a.kind === "highlight") out.push({ id: a.id, kind: "highlight", color, paths: rects.map((r) => markerPath(r, rnd)) });
       else if (a.kind === "circle") {
-        const e = wobblyEllipse(union(rects), rnd);
+        // Words get a loop that hugs them; a region of a picture gets a rounder one.
+        const e = wobblyEllipse(union(rects), rnd, !a.region);
         out.push({ id: a.id, kind: "circle", color, d: e.d, length: e.length });
       } else out.push({ id: a.id, kind: "underline", color, paths: rects.map((r) => wavyUnderline(r, rnd)) });
     }

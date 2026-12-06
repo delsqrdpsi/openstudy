@@ -161,20 +161,33 @@ export function markerPath(r: Rect, rnd: () => number): string {
   return `M${x0 + 4 + j()} ${y0 + j()} L${x1 + j()} ${y0 + 2 + j()} Q${x1 + 6} ${(y0 + y1) / 2} ${x1 - 3 + j()} ${y1 + j()} L${x0 + j()} ${y1 - 2 + j()} Q${x0 - 5} ${(y0 + y1) / 2} ${x0 + 4} ${y0} Z`;
 }
 
-/** A hand-drawn ellipse that overshoots its start a little, like a real pen. */
-export function wobblyEllipse(r: Rect, rnd: () => number): { d: string; length: number } {
+/**
+ * A hand-drawn loop that overshoots its start a little, like a real pen.
+ * Around a picture region it is an ellipse. Around words (`hug`) an ellipse
+ * wide enough to clear the corners of the text would run over the words on
+ * either side ("Ratio r = ..." had its r crossed out), so the loop is squarer
+ * there: it follows the text closely and stays inside the gap between words.
+ */
+export function wobblyEllipse(r: Rect, rnd: () => number, hug = false): { d: string; length: number } {
   const cx = r.x + r.w / 2;
   const cy = r.y + r.h / 2;
-  const rx = r.w / 2 + Math.max(10, r.h * 0.35);
   const ry = r.h / 2 + Math.max(7, r.h * 0.3);
+  // hug: 4 px past the text for a word, growing slowly with the width; never a sliver around one symbol.
+  const rx = hug ? Math.max(r.w * 0.525 + 2, r.h * 0.35) : r.w / 2 + Math.max(10, r.h * 0.35);
+  // Exponent of the curve: 1 is an ellipse, smaller is squarer (a superellipse of degree 4).
+  const bend = hug ? 0.5 : 1;
+  const curve = (v: number) => Math.sign(v) * Math.abs(v) ** bend;
+  // The pen wanders by a share of the radius; around a long phrase that share is capped at 1.5 px either way.
+  const wobble = hug ? Math.min(0.06, 3 / rx) : 0.06;
   const n = 28;
   const pts: [number, number][] = [];
   const start = -0.6 + rnd() * 0.4;
   for (let i = 0; i <= n + 3; i++) {
     const t = start + (i / n) * Math.PI * 2;
-    const jr = 1 + (rnd() - 0.5) * 0.06;
-    const drift = (i / n) * 2.5;
-    pts.push([cx + Math.cos(t) * rx * jr, cy + Math.sin(t) * ry * jr + drift]);
+    const jr = 1 + (rnd() - 0.5) * wobble;
+    // The loop sinks a little as it goes round. Around words that slide is smaller and centred, so it never dips into the text.
+    const drift = hug ? (i / n - 0.5) * 1.5 : (i / n) * 2.5;
+    pts.push([cx + curve(Math.cos(t)) * rx * jr, cy + curve(Math.sin(t)) * ry * jr + drift]);
   }
   let d = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
   let length = 0;
