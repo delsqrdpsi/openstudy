@@ -55,9 +55,6 @@ export class Session {
   /** The student stopped the tutor while it was waiting for the planner. */
   private cancelPending = false;
   private spoken: string[] = [];
-  /** Words said and written this turn, and diagrams drawn, so a thin board gets called out next turn. */
-  private turnWords = { said: 0, wrote: 0, diagrams: 0 };
-  private boardNudge: string | null = null;
   /** What the student said while the tutor could not take it yet; answered next. */
   private queued: string | null = null;
   /** The board when the current (or last) turn began, and what happened to it since. */
@@ -402,13 +399,13 @@ export class Session {
     this.out({ type: "debug", text: `model switched to ${model}` });
   }
 
-  /** The client reports the @continue narration has played: keep teaching. */
+  /** The student asked for the next step after a @continue turn (or let the lesson carry on by itself): keep teaching. */
   async continue() {
     if (this.closed || !this.awaitingContinue || this.state !== "waiting" || this.turnRunning) return;
     this.awaitingContinue = false;
     this.autoRun += 1;
-    const nudge = this.autoRun >= 4 ? " You have been talking for a while now; make the next step land with a real check question." : "";
-    await this.runTurn(this.withLatePlan(`[The student is listening. Carry on with the next step.${nudge}]`));
+    const nudge = this.autoRun >= 2 ? " That is two steps without a question; finish the idea in this one and end it with a real check question." : "";
+    await this.runTurn(this.withLatePlan(`[The student is ready for the next step. Carry on.${nudge}]`));
   }
 
   private emit(e: LessonEvent) {
@@ -428,10 +425,6 @@ export class Session {
       this.spoken.push(e.text);
       if (this.state === "thinking") this.setState("speaking");
     }
-    if (e.type === "say") this.turnWords.said += words(e.text);
-    else if (e.type === "block.append") this.turnWords.wrote += words(e.html.replace(/<[^>]+>/g, " "));
-    else if (e.type === "block.add" && e.block.type === "html") this.turnWords.wrote += words(e.block.html.replace(/<[^>]+>/g, " "));
-    else if (e.type === "block.add" && e.block.type === "svg") this.turnWords.diagrams += 1;
     if (e.type === "block.add" && e.block.type === "image") void this.resolveImage(e.block.id, e.block.prompt);
   }
 
@@ -541,20 +534,6 @@ export class Session {
   }
 
   /**
-   * The board should carry what was said. When a teaching turn speaks far
-   * more than it writes, the next turn opens with the numbers so the model
-   * corrects course, instead of drifting into a lecture with a bare board.
-   */
-  private checkBoardCoverage() {
-    const { said, wrote, diagrams } = this.turnWords;
-    if (said < 40 || !this.planDelivered) return; // intake and short replies are fine
-    const thin = wrote < said * 0.6;
-    if (!thin) return;
-    log.info(`board thin on ${this.id}: said ${said}, wrote ${wrote}, diagrams ${diagrams}`);
-    this.boardNudge = `[Board check on your last turn: you said ${said} words but wrote only ${wrote}${diagrams ? "" : ", and drew no diagram"}. The board must carry what you say. This turn, put each spoken point on the board as a line, step, formula or table row${diagrams ? "" : ", and draw an @svg diagram of the idea's structure"}.]`;
-  }
-
-  /**
    * What a brand-new brain session needs to carry on: used when the brain's own
    * conversation is gone (deleted, expired, never saved, or a different
    * machine). Built from the saved log, so nothing the student saw is lost.
@@ -584,14 +563,9 @@ export class Session {
     this.spoken = [];
     this.turnStart = this.board;
     this.turnEvents = [];
-    this.turnWords = { said: 0, wrote: 0, diagrams: 0 };
     this.heard = null;
     this.turns += 1;
     let prompt = userText;
-    if (this.boardNudge) {
-      prompt = `${this.boardNudge}\n\n${prompt}`;
-      this.boardNudge = null;
-    }
     if (this.interruptNote) {
       prompt = `${this.interruptNote}\n\n${prompt}`;
       this.interruptNote = null;
@@ -667,7 +641,6 @@ export class Session {
       return;
     }
     if (this.pendingModel) this.applyModel(this.pendingModel);
-    this.checkBoardCoverage();
     const next = this.takeQueued();
     if (next) {
       // The student spoke just as the turn finished: answer that rather than carry on.
@@ -739,9 +712,6 @@ function titleFrom(topic: string): string {
   return t.length > 60 ? t.slice(0, 57).trimEnd() + "..." : t || "Untitled lesson";
 }
 
-function words(text: string): number {
-  return text.trim().split(/\s+/).filter(Boolean).length;
-}
 
 /** The spoken side of a saved log as plain lines, most recent 8000 characters. */
 function transcriptOf(log: ReturnType<Store["log"]>): string {

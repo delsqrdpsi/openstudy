@@ -34,6 +34,9 @@ export interface Offer {
   detail: string;
 }
 
+/** In "carry on by itself" mode, how long the lesson rests after a step before the next one starts. */
+export const CARRY_ON_MS = 3000;
+
 export interface Speaker {
   /** Say a line; call `done` when it has been heard. Return false to let the session keep time itself. */
   speak: (text: string, done: () => void) => boolean;
@@ -45,7 +48,7 @@ export interface Speaker {
  * A live lesson over the tutor server's websocket. Board events and turn
  * changes go through a pacer so the board keeps step with the voice.
  */
-export function useLiveSession(opts: { speaker?: Speaker } = {}) {
+export function useLiveSession(opts: { speaker?: Speaker; /** After a step that needs no answer: true carries on after CARRY_ON_MS, false waits for `next`. */ carryOn?: boolean } = {}) {
   const optsRef = useRef(opts);
   useEffect(() => {
     optsRef.current = opts;
@@ -60,12 +63,15 @@ export function useLiveSession(opts: { speaker?: Speaker } = {}) {
   const [writingId, setWritingId] = useState<string | null>(null);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [offer, setOffer] = useState<Offer | null>(null);
+  /** The tutor finished a step that needs no answer and waits to be told to go on. */
+  const [awaitingNext, setAwaitingNext] = useState(false);
+  const awaiting = useRef(false);
   const ws = useRef<WebSocket | null>(null);
   const writeTimer = useRef<number | null>(null);
   const pacer = useRef<Pacer | null>(null);
   /** Spoken lines of the current turn that reached the student. */
   const heard = useRef(0);
-  /** Pending auto-continue after a @continue turn has been heard. */
+  /** Pending carry-on after a @continue turn has been heard, when the student chose "carry on by itself". */
   const autoTimer = useRef<number | null>(null);
   /** The start for this lesson, kept to resend if the connection drops before the server confirms it. */
   const startMsg = useRef<ClientMessage | null>(null);
@@ -83,33 +89,49 @@ export function useLiveSession(opts: { speaker?: Speaker } = {}) {
   /** Another tab owns the lesson, or this one is gone: never reconnect. */
   const stopped = useRef(false);
 
-  const land = useCallback((item: PacedItem) => {
-    if (item.kind === "turn") {
-      if (item.state === "thinking") heard.current = 0;
-      setTurn(item.state);
-      setOptions(item.state === "waiting" ? (item.options ?? []) : []);
-      if (item.state === "waiting" && item.auto) {
-        // The tutor is not waiting for an answer: once the narration has played, keep going.
-        if (autoTimer.current) window.clearTimeout(autoTimer.current);
-        autoTimer.current = window.setTimeout(() => {
-          autoTimer.current = null;
-          if (ws.current?.readyState === WebSocket.OPEN && !syncing.current) ws.current.send(JSON.stringify({ type: "continue" }));
-        }, 600);
-      }
-      return;
-    }
-    const e = item.event;
-    if (e.type === "say") heard.current += 1;
-    setState((s) => applyEvent(s, e));
-    const entry = entryFromEvent(e);
-    if (entry) setTranscript((t) => pushEntry(t, entry));
-    if (e.type === "block.append" || (e.type === "block.add" && e.block.type === "html")) {
-      const id = e.type === "block.append" ? e.id : e.block.id;
-      setWritingId(id);
-      if (writeTimer.current) window.clearTimeout(writeTimer.current);
-      writeTimer.current = window.setTimeout(() => setWritingId(null), 700);
-    }
+  const setAwaiting = useCallback((on: boolean) => {
+    awaiting.current = on;
+    setAwaitingNext(on);
+    if (autoTimer.current) window.clearTimeout(autoTimer.current);
+    autoTimer.current = null;
   }, []);
+
+  /** Go on to the next step. Only does something while the tutor is waiting to be told to. */
+  const next = useCallback(() => {
+    if (!awaiting.current) return;
+    const sock = ws.current;
+    if (sock?.readyState !== WebSocket.OPEN || syncing.current) return; // stays on offer until the line is back
+    setAwaiting(false);
+    sock.send(JSON.stringify({ type: "continue" } satisfies ClientMessage));
+  }, [setAwaiting]);
+
+  const land = useCallback(
+    (item: PacedItem) => {
+      if (item.kind === "turn") {
+        if (item.state === "thinking") heard.current = 0;
+        setTurn(item.state);
+        setOptions(item.state === "waiting" ? (item.options ?? []) : []);
+        // The tutor finished a step and is not waiting for an answer. The lesson rests here
+        // until the student says go on, or for a few seconds if they chose to let it carry on.
+        const rest = item.state === "waiting" && !!item.auto;
+        setAwaiting(rest);
+        if (rest && optsRef.current.carryOn) autoTimer.current = window.setTimeout(next, CARRY_ON_MS);
+        return;
+      }
+      const e = item.event;
+      if (e.type === "say") heard.current += 1;
+      setState((s) => applyEvent(s, e));
+      const entry = entryFromEvent(e);
+      if (entry) setTranscript((t) => pushEntry(t, entry));
+      if (e.type === "block.append" || (e.type === "block.add" && e.block.type === "html")) {
+        const id = e.type === "block.append" ? e.id : e.block.id;
+        setWritingId(id);
+        if (writeTimer.current) window.clearTimeout(writeTimer.current);
+        writeTimer.current = window.setTimeout(() => setWritingId(null), 700);
+      }
+    },
+    [next, setAwaiting],
+  );
 
   const getPacer = useCallback(() => {
     if (!pacer.current) {
@@ -209,6 +231,7 @@ export function useLiveSession(opts: { speaker?: Speaker } = {}) {
             // Replay a saved lesson: board events and what the student typed, in order. It replaces
             // what is on screen (a reconnect replays everything again), never adds to it.
             getPacer().discard();
+            setAwaiting(false);
             gated.current = false;
             heard.current = 0;
             let board = emptyBoard();
@@ -252,8 +275,7 @@ export function useLiveSession(opts: { speaker?: Speaker } = {}) {
               // The lesson moved to another tab. Go quiet and stay disconnected.
               stopped.current = true;
               getPacer().discard();
-              if (autoTimer.current) window.clearTimeout(autoTimer.current);
-              autoTimer.current = null;
+              setAwaiting(false);
               outbox.current = [];
               setStatus("superseded");
               setTurn("idle");
@@ -280,7 +302,7 @@ export function useLiveSession(opts: { speaker?: Speaker } = {}) {
       autoTimer.current = null;
       if (writeTimer.current) window.clearTimeout(writeTimer.current);
     };
-  }, [getPacer, land, flushOutbox]);
+  }, [getPacer, land, flushOutbox, setAwaiting]);
 
   const start = useCallback(
     (opts: StartOptions) => {
@@ -318,8 +340,7 @@ export function useLiveSession(opts: { speaker?: Speaker } = {}) {
   const say = useCallback((text: string) => {
     const t = clipText(text, MAX_USER_TEXT);
     if (!t || stopped.current) return;
-    if (autoTimer.current) window.clearTimeout(autoTimer.current);
-    autoTimer.current = null;
+    setAwaiting(false);
     pacer.current?.flush();
     setTranscript((list) => [...list, { kind: "user", text: t }]);
     setOptions([]);
@@ -327,26 +348,27 @@ export function useLiveSession(opts: { speaker?: Speaker } = {}) {
     const sock = ws.current;
     if (sock?.readyState === WebSocket.OPEN && !syncing.current) sock.send(JSON.stringify({ type: "user", text: t } satisfies ClientMessage));
     else outbox.current.push(t);
-  }, []);
+  }, [setAwaiting]);
 
   /** Switch the tutor's model from the next turn on. */
   const setModel = useCallback((model: string) => send({ type: "model", model }), [send]);
 
   /**
-   * Stop the tutor. Lines not yet heard are dropped here and taken off the
-   * saved board by the server, which answers with removals and one `turn`.
+   * Stop the tutor. Lines not yet heard, and what was written for them, are
+   * dropped here and taken off the saved board by the server, which answers
+   * with removals and one `turn`. What was written for the line being heard stays.
    * Call it before stopping the voice, so the voice's end-of-line cannot
    * start the next queued line.
    */
   const interrupt = useCallback(() => {
-    if (autoTimer.current) window.clearTimeout(autoTimer.current);
-    autoTimer.current = null;
-    pacer.current?.discard();
+    setAwaiting(false);
+    // What belongs to the line being heard lands (the server keeps it too); the rest is dropped.
+    pacer.current?.cut();
     gated.current = true;
     setTurn("waiting");
     setOptions([]);
     send({ type: "interrupt", heard: heard.current });
-  }, [send]);
+  }, [send, setAwaiting]);
 
   /** Answer the tutor's offer and put the card away. */
   const answerOffer = useCallback(
@@ -365,5 +387,5 @@ export function useLiveSession(opts: { speaker?: Speaker } = {}) {
 
   const connected = status === "open";
   const superseded = status === "superseded";
-  return { state, turn, options, transcript, connected, status, superseded, error, info, writingId, usage, offer, start, say, interrupt, answerOffer, setModel, pause, resume, hold };
+  return { state, turn, options, transcript, connected, status, superseded, error, info, writingId, usage, offer, awaitingNext, start, say, next, interrupt, answerOffer, setModel, pause, resume, hold };
 }

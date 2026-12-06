@@ -68,6 +68,18 @@ wss.on("connection", (ws) => {
       emit({ type: "block.add", block: { id: "intro", type: "html", column: 0, html: "<p>Intro</p>" } });
       emit({ type: "say", text: "Second line." });
       send({ type: "turn", state: "waiting" });
+    } else if (m.type === "user" && m.text.includes("one step")) {
+      // A step that ends without a question (@continue): the client must wait for "next".
+      boards[board].log.push({ kind: "user", text: m.text });
+      save();
+      send({ type: "turn", state: "thinking" });
+      emit({ type: "block.add", block: { id: "piece", type: "html", column: 0, html: "<p>A piece</p>" } });
+      emit({ type: "say", text: "About that piece." });
+      send({ type: "turn", state: "waiting", auto: true });
+    } else if (m.type === "continue") {
+      send({ type: "turn", state: "thinking" });
+      emit({ type: "say", text: "The next step." });
+      send({ type: "turn", state: "waiting" });
     } else if (m.type === "user") {
       boards[board].log.push({ kind: "user", text: m.text });
       save();

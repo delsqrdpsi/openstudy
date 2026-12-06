@@ -25,7 +25,7 @@ export async function planLesson(input: {
 }): Promise<{ plan: LessonPlan; costUsd: number }> {
   const codex = brainKind() === "codex";
   const model = sanitizeModel(input.model ?? process.env.PLANNER_MODEL) ?? (codex ? "" : "fable");
-  const system = `You are a master teacher planning a one-on-one whiteboard lesson. You will not teach it; a live tutor will, following your plan section by section. Be concrete and specific to this student. Prefer fewer, deeper sections (3 to 6). Each section: one clear goal, two to five key points in the order to teach them, one vivid example or analogy, one real check question that tests understanding (with 2 to 4 short options when it works as multiple choice), and the misconceptions to watch for.${
+  const system = `You are a master teacher planning a one-on-one whiteboard lesson. You will not teach it; a live tutor will, following your plan section by section. Be concrete and specific to this student. Prefer fewer, deeper sections (3 to 6). Section titles are read by the student before the lesson, so write them in plain words the student already knows, never a term the lesson has yet to teach ("How the agent decides what to do", not "Policy gradients"). Each section: one clear goal, two to five key points in the order to teach them, one vivid example or analogy, one real check question that tests understanding (with 2 to 4 short options when it works as multiple choice), and the misconceptions to watch for.${
     input.imagesEnabled
       ? " For each section, suggest zero to two pictures a pencil-sketch model could draw: concrete, visual, under 30 words, with snake_case ids."
       : " Leave images empty."

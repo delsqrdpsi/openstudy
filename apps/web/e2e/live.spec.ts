@@ -86,6 +86,34 @@ test("Stop drops events still in flight and leaves 'teaching' at once", async ({
   await expect(chat(page).getByText(/Point 1 is here/)).toHaveCount(2, { timeout: 15000 });
 });
 
+test("after a step without a question the lesson waits for Next instead of carrying on", async ({ page }) => {
+  await openLesson(page, "pauses");
+  await expect(chat(page).getByText("Second line.", { exact: true })).toBeVisible({ timeout: 15000 });
+  // Let the opening turn finish, so sending is an answer and not an interruption.
+  await expect(page.locator("aside header")).toContainText("your turn", { timeout: 15000 });
+  await page.getByLabel("Message the tutor").fill("one step please");
+  await page.getByLabel("Send").click();
+  await expect(chat(page).getByText("About that piece.", { exact: true })).toBeVisible({ timeout: 15000 });
+  const next = page.getByRole("button", { name: "Next", exact: true });
+  await expect(next).toBeVisible({ timeout: 15000 });
+  // It used to carry on by itself after 0.6 seconds. Now nothing is sent until the student says so.
+  await page.waitForTimeout(2500);
+  expect(received().filter((m) => m.type === "continue")).toHaveLength(0);
+  await next.click();
+  await expect.poll(() => received().filter((m) => m.type === "continue").length).toBe(1);
+  // The chat joins consecutive tutor lines into one paragraph.
+  await expect(chat(page).getByText(/The next step\./)).toBeVisible({ timeout: 15000 });
+  await expect(next).toHaveCount(0);
+  await expect(page.locator("aside header")).toContainText("your turn", { timeout: 15000 });
+
+  // The student can let it carry on by itself instead: switching that on while it waits goes on at once.
+  await page.getByLabel("Message the tutor").fill("one step again");
+  await page.getByLabel("Send").click();
+  await expect(next).toBeVisible({ timeout: 15000 });
+  await page.getByRole("button", { name: "Carry on by itself between steps" }).click();
+  await expect.poll(() => received().filter((m) => m.type === "continue").length).toBe(2);
+});
+
 test("a long paste is clipped to what the server accepts", async ({ page }) => {
   await openLesson(page, "paste");
   await expect(chat(page).getByText("Second line.", { exact: true })).toBeVisible({ timeout: 15000 });

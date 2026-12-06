@@ -132,6 +132,34 @@ describe("session", () => {
     expect(turns().at(-1)!.prompt).toContain("go on");
   });
 
+  it("never asks the tutor to write more: a turn that says much and writes little gets no board check", async () => {
+    const { s } = await teaching();
+    // 60 spoken words, 3 written: under the old 60% rule this drew a "[Board check ...]" opening on the next turn.
+    process.env.FAKE_BODY = `@say ${"word ".repeat(60).trim()}\n@html id=small col=1\nthree short words\n@end\n@ask\n`;
+    await s.user("go on");
+    process.env.FAKE_BODY = "@say ok\n@ask\n";
+    await s.user("and then?");
+    const last = turns().at(-1)!.prompt;
+    expect(last).toBe("and then?");
+    expect(turns().some((t) => /board check|wrote only|must carry what you say/i.test(t.prompt))).toBe(false);
+  });
+
+  it("goes on when the student asks for the next step, and asks for a question after two steps without one", async () => {
+    const { s, msgs } = await teaching();
+    process.env.FAKE_BODY = "@html id=piece col=1\na piece\n@end\n@say About that piece.\n@continue\n";
+    await s.user("go on");
+    // The step ended without a question: the client is told so it can wait for "next".
+    expect(msgs.filter((x) => x.type === "turn").at(-1)).toMatchObject({ state: "waiting", auto: true });
+    await s.continue();
+    expect(turns().at(-1)!.prompt).toBe("[The student is ready for the next step. Carry on.]");
+    await s.continue();
+    expect(turns().at(-1)!.prompt).toContain("end it with a real check question");
+    // Nothing goes on by itself: without a `continue` no further turn runs.
+    const n = turns().length;
+    await sleep(150);
+    expect(turns()).toHaveLength(n);
+  });
+
   it("gives a re-sent block its earlier version back instead of deleting it", async () => {
     process.env.FAKE_BODY = "@say a\n@html id=plan col=0\nv1\n@end\n@ask\n";
     const { s } = make();

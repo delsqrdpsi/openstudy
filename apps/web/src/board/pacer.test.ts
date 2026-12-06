@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import type { LessonEvent } from "@openstudy/shared";
-import { Pacer, estimateSpeechMs, visibleChars, type PacedItem } from "./pacer";
+import { LOOK_MAX_MS, LOOK_MIN_MS, Pacer, WRITE_RATE, estimateSpeechMs, lookMs, visibleChars, type PacedItem } from "./pacer";
+
+type Block = Extract<LessonEvent, { type: "block.add" }>["block"];
+const html = (id: string, text = ""): LessonEvent => ({ type: "block.add", block: { id, type: "html", column: 0, html: text } as Block });
+const svg = (id: string): LessonEvent => ({ type: "block.add", block: { id, type: "svg", column: 0, svg: "<svg/>" } as Block });
+const mark = (id: string, target: string): LessonEvent => ({ type: "block.add", block: { id, type: "annotation", target, kind: "circle" } as unknown as Block });
+const append = (id: string, text: string): LessonEvent => ({ type: "block.append", id, html: text });
+const say = (text: string): LessonEvent => ({ type: "say", text });
 
 function setup() {
   let t = 0;
@@ -36,21 +43,130 @@ describe("Pacer", () => {
     pacer.dispose();
   });
 
-  it("writes streamed text at pen speed, fast enough to finish with the line", () => {
+  it("never writes while the voice is speaking, then writes at pen speed", () => {
     const { pacer, applied, spoken, advance, ev } = setup();
-    pacer.push(ev({ type: "say", text: "A line." }));
-    pacer.push(ev({ type: "block.add", block: { type: "html", id: "b", col: 0, html: "" } as unknown as Extract<LessonEvent, { type: "block.add" }>["block"] }));
-    // 200 characters in 1 second of speech: needs 200 chars/s, above the base rate.
-    for (let i = 0; i < 20; i++) pacer.push(ev({ type: "block.append", id: "b", html: "x".repeat(10) }));
+    pacer.push(ev(say("A line.")));
+    pacer.push(ev(html("b")));
+    for (let i = 0; i < 20; i++) pacer.push(ev(append("b", "x".repeat(10))));
+    const landed = () => applied.filter((i) => i.kind === "event" && i.event.type !== "say").length;
+    expect(landed()).toBe(0);
+    // However long the line takes, nothing is written under it.
+    advance(5000);
+    expect(landed()).toBe(0);
+    spoken[0].done();
+    // The pen did not save up time while it waited: the block is written, not dropped in whole.
     const appended = () => applied.filter((i) => i.kind === "event" && i.event.type === "block.append").length;
+    expect(appended()).toBeLessThan(3);
+    advance(1000);
+    expect(appended()).toBeGreaterThan(5);
     expect(appended()).toBeLessThan(20);
-    advance(500);
-    const half = appended();
-    expect(half).toBeGreaterThan(5);
-    expect(half).toBeLessThan(20);
-    advance(600);
+    advance(Math.ceil((200 / WRITE_RATE) * 1000));
     expect(appended()).toBe(20);
+    pacer.dispose();
+  });
+
+  it("writes first, gives a moment to look, and only then explains", () => {
+    const { pacer, applied, spoken, advance, ev } = setup();
+    pacer.push(ev(html("b")));
+    for (let i = 0; i < 6; i++) pacer.push(ev(append("b", "x".repeat(10))));
+    pacer.push(ev(say("Here is what that means.")));
+    const appended = () => applied.filter((i) => i.kind === "event" && i.event.type === "block.append").length;
+    expect(spoken).toHaveLength(0);
+    advance(1000); // 60 characters are written well within a second
+    expect(appended()).toBe(6);
+    expect(spoken).toHaveLength(0);
+    const look = lookMs(60, 0);
+    advance(look - 100);
+    expect(spoken).toHaveLength(0);
+    advance(100);
+    expect(spoken.map((s) => s.text)).toEqual(["Here is what that means."]);
+    pacer.dispose();
+  });
+
+  it("gives a diagram its own moment before the voice talks about it", () => {
+    const { pacer, applied, spoken, advance, ev } = setup();
+    pacer.push(ev(svg("loop")));
+    pacer.push(ev(say("Follow the arrows.")));
+    expect(applied).toHaveLength(1);
+    expect(spoken).toHaveLength(0);
+    advance(lookMs(0, 1) - 50);
+    expect(spoken).toHaveLength(0);
+    advance(50);
     expect(spoken).toHaveLength(1);
+    pacer.dispose();
+  });
+
+  it("lands a mark with the line that points at it, not after it", () => {
+    const { pacer, applied, spoken, ev } = setup();
+    pacer.push(ev(say("See this word?")));
+    pacer.push(ev(mark("m1", "b")));
+    pacer.push(ev(html("next", "<p>Next piece</p>")));
+    const ids = () => applied.flatMap((i) => (i.kind === "event" && i.event.type === "block.add" ? [i.event.block.id] : []));
+    expect(ids()).toEqual(["m1"]); // the mark is there while the line is spoken; the new piece is not
+    spoken[0].done();
+    expect(ids()).toEqual(["m1", "next"]);
+    pacer.dispose();
+  });
+
+  it("lands a mark placed before a line with that line, once the look pause is over", () => {
+    const { pacer, applied, spoken, advance, ev } = setup();
+    pacer.push(ev(html("b", "<p>reward</p>")));
+    pacer.push(ev(mark("m1", "b")));
+    pacer.push(ev(say("The reward is the feedback.")));
+    const ids = () => applied.flatMap((i) => (i.kind === "event" && i.event.type === "block.add" ? [i.event.block.id] : []));
+    expect(ids()).toEqual(["b"]);
+    advance(lookMs(6, 0));
+    expect(ids()).toEqual(["b", "m1"]);
+    expect(spoken).toHaveLength(1);
+    pacer.dispose();
+  });
+
+  it("does not make the voice wait when nothing new was put up", () => {
+    const { pacer, spoken, ev } = setup();
+    pacer.push(ev(say("One.")));
+    pacer.push(ev(mark("m1", "b")));
+    pacer.push(ev(say("Two.")));
+    spoken[0].done();
+    expect(spoken.map((s) => s.text)).toEqual(["One.", "Two."]);
+    pacer.dispose();
+  });
+
+  it("holds to the rule over a whole turn: no new content while the voice is speaking", () => {
+    let t = 0;
+    let voice = false;
+    const during: string[] = [];
+    const ends: (() => void)[] = [];
+    const pacer = new Pacer({
+      apply: (i) => {
+        if (i.kind !== "event" || i.event.type === "say") return;
+        const isMark = i.event.type === "block.add" && i.event.block.type === "annotation";
+        if (voice && !isMark) during.push(i.event.type);
+      },
+      speak: (_text, done) => {
+        voice = true;
+        ends.push(() => {
+          voice = false;
+          done();
+        });
+        return () => {};
+      },
+      estimateMs: () => 2000,
+      now: () => t,
+    });
+    const ev = (event: LessonEvent): PacedItem => ({ kind: "event", event });
+    // The old order (say, then its block), the new order (block, then say), a diagram and a section title.
+    const turn: LessonEvent[] = [say("Intro."), html("a"), append("a", "y".repeat(80)), say("About a."), { type: "section", title: "Next" }, svg("d"), say("About d."), html("c", "<p>whole block</p>"), mark("m", "c"), say("About c.")];
+    for (const e of turn) pacer.push(ev(e));
+    pacer.push({ kind: "turn", state: "waiting" });
+    for (let i = 0; i < 400 && pacer.pending; i++) {
+      t += 50;
+      pacer.tick();
+      // Each spoken line ends 2 seconds after it started.
+      if (voice && i % 40 === 39) ends.shift()?.();
+    }
+    while (ends.length) ends.shift()?.();
+    expect(pacer.pending).toBe(0);
+    expect(during).toEqual([]);
     pacer.dispose();
   });
 
@@ -108,17 +224,20 @@ describe("Pacer pictures", () => {
     ({ type: "block.add", block: { id, type: "image", column: 1, prompt: "a skater", status: "pending" } }) as never;
 
   it("holds the next spoken line until a pending picture is drawn", () => {
-    const { pacer, spoken, ev } = setup();
+    const { pacer, spoken, advance, ev } = setup();
     pacer.push(ev(picture("skater")));
     pacer.push(ev({ type: "say", text: "See the skater?" }));
     expect(spoken).toHaveLength(0);
     pacer.push(ev({ type: "image.update", id: "skater", status: "ready", url: "/x.png" }));
+    // Drawn: the student looks at it first, then the voice talks about it.
+    expect(spoken).toHaveLength(0);
+    advance(lookMs(0, 1));
     expect(spoken.map((x) => x.text)).toEqual(["See the skater?"]);
     pacer.dispose();
   });
 
   it("holds the blocks after a drawing picture too, and focuses the picture when it is drawn", () => {
-    const { pacer, applied, spoken, ev } = setup();
+    const { pacer, applied, spoken, advance, ev } = setup();
     pacer.push(ev(picture("skater")));
     pacer.push(ev({ type: "block.add", block: { id: "notes", type: "html", column: 1, html: "" } } as never));
     pacer.push(ev({ type: "say", text: "See the skater?" }));
@@ -128,6 +247,7 @@ describe("Pacer pictures", () => {
     const order = applied.map((i) => (i.kind === "event" ? i.event.type : i.kind));
     expect(order.indexOf("focus")).toBeGreaterThan(order.indexOf("image.update"));
     expect(landedIds()).toEqual(["skater", "notes"]);
+    advance(LOOK_MAX_MS);
     expect(spoken.map((x) => x.text)).toEqual(["See the skater?"]);
     pacer.dispose();
   });
@@ -139,12 +259,13 @@ describe("Pacer pictures", () => {
     advance(14000);
     expect(spoken).toHaveLength(0);
     advance(1500);
+    advance(LOOK_MAX_MS);
     expect(spoken).toHaveLength(1);
     pacer.dispose();
   });
 
   it("lands a pregenerated picture drawn when it was ready before its frame left the queue", () => {
-    const { pacer, applied, spoken, ev } = setup();
+    const { pacer, applied, spoken, advance, ev } = setup();
     pacer.push(ev({ type: "say", text: "First." }));
     pacer.push(ev({ type: "say", text: "Second." })); // waits for the first line
     pacer.push(ev(picture("pre"))); // queued behind it
@@ -154,14 +275,17 @@ describe("Pacer pictures", () => {
     spoken[1].done();
     const landed = applied.find((i) => i.kind === "event" && i.event.type === "block.add");
     expect(landed && landed.kind === "event" && landed.event.type === "block.add" && landed.event.block.type === "image" && landed.event.block.status).toBe("ready");
+    advance(lookMs(0, 1));
     expect(spoken.map((x) => x.text)).toEqual(["First.", "Second.", "See it?"]);
     pacer.dispose();
   });
 
-  it("speaks at once when the picture was already drawn", () => {
-    const { pacer, spoken, ev } = setup();
+  it("does not wait for drawing when the picture was already drawn, only for the look", () => {
+    const { pacer, spoken, advance, ev } = setup();
     pacer.push(ev({ type: "block.add", block: { id: "done", type: "image", column: 1, prompt: "p", status: "ready", url: "/d.png" } } as never));
     pacer.push(ev({ type: "say", text: "Here it is." }));
+    expect(spoken).toHaveLength(0);
+    advance(lookMs(0, 1));
     expect(spoken).toHaveLength(1);
     pacer.dispose();
   });
@@ -209,7 +333,48 @@ describe("Pacer pictures", () => {
   });
 });
 
+describe("Pacer cut (the student stops the tutor)", () => {
+  it("lands what was written for the line being heard and drops everything after it", () => {
+    const { pacer, applied, spoken, ev } = setup();
+    pacer.push(ev(say("Line one.")));
+    pacer.push(ev(html("one")));
+    pacer.push(ev(append("one", "The whole block for line one.")));
+    pacer.push(ev(say("Line two.")));
+    pacer.push(ev(html("two", "<p>never heard</p>")));
+    pacer.push({ kind: "turn", state: "waiting", auto: true });
+    expect(applied).toHaveLength(1); // only the spoken line so far
+    const dropped = pacer.cut();
+    const landed = applied.flatMap((i) => (i.kind === "event" ? [i.event.type === "block.add" ? i.event.block.id : i.event.type] : ["turn"]));
+    expect(landed).toEqual(["say", "one", "block.append"]);
+    expect(dropped).toBe(3);
+    expect(pacer.pending).toBe(0);
+    // The cut-off line reporting back late starts nothing.
+    spoken[0].done();
+    expect(spoken).toHaveLength(1);
+    pacer.dispose();
+  });
+
+  it("never replays a queued turn change", () => {
+    const { pacer, applied, ev } = setup();
+    pacer.push(ev(say("Last line.")));
+    pacer.push(ev(html("last", "<p>kept</p>")));
+    pacer.push({ kind: "turn", state: "waiting", auto: true });
+    pacer.cut();
+    expect(applied.some((i) => i.kind === "turn")).toBe(false);
+    expect(applied.filter((i) => i.kind === "event")).toHaveLength(2);
+    pacer.dispose();
+  });
+});
+
 describe("helpers", () => {
+  it("scales the look pause with what landed, within a floor and a ceiling", () => {
+    expect(lookMs(0, 0)).toBe(0);
+    expect(lookMs(5, 0)).toBe(LOOK_MIN_MS);
+    expect(lookMs(60, 0)).toBeGreaterThan(LOOK_MIN_MS);
+    expect(lookMs(60, 0)).toBeLessThan(LOOK_MAX_MS);
+    expect(lookMs(2000, 0)).toBe(LOOK_MAX_MS);
+    expect(lookMs(0, 1)).toBeGreaterThan(lookMs(5, 0));
+  });
   it("counts only visible characters", () => {
     expect(visibleChars("<b>hi</b> there")).toBe(8);
     expect(visibleChars("<br/>")).toBe(0);

@@ -17,6 +17,8 @@ interface Props {
   /** Student input. Omit for read-only playback. */
   onSay?: (text: string) => void;
   onInterrupt?: () => void;
+  /** The tutor finished a step and waits to be told to go on: shows "Next", and Enter on an empty box does the same. */
+  onNext?: (() => void) | null;
   /** Extra controls rendered in the bottom-left cluster (playback, voice). */
   extraControls?: React.ReactNode;
   /** Controls inside the input bar, next to Send (the mic). */
@@ -38,7 +40,7 @@ interface Props {
  * keypoints bottom-right of the board, question options and the input bar
  * along the bottom. Shared by live lessons and fixture playback.
  */
-export function LessonShell({ title, state, turn, transcript, writingId, statusNote, onSay, onInterrupt, extraControls, inputControls, hearing, paused, caption, boardId, notices }: Props) {
+export function LessonShell({ title, state, turn, transcript, writingId, statusNote, onSay, onInterrupt, onNext, extraControls, inputControls, hearing, paused, caption, boardId, notices }: Props) {
   const board = useRef<BoardHandle>(null);
   const [scale, setScale] = useState(1);
   const [follow, setFollow] = useState(true);
@@ -80,6 +82,8 @@ export function LessonShell({ title, state, turn, transcript, writingId, statusN
 
   const submit = (text: string) => {
     if (!onSay) return;
+    // Nothing typed while the tutor waits to go on: Enter means "next".
+    if (!text.trim() && onNext) return onNext();
     onSay(text);
     setDraft("");
   };
@@ -107,7 +111,7 @@ export function LessonShell({ title, state, turn, transcript, writingId, statusN
         <span className={busy ? "ui-pulse" : "h-2 w-2 rounded-full bg-neutral-300"} aria-hidden />
         <input
           className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-neutral-400"
-          placeholder={paused ? "Paused. Type to ask something, or press play" : busy ? "Type to interrupt..." : "Your answer, or a question"}
+          placeholder={paused ? "Paused. Type to ask something, or press play" : busy ? "Type to interrupt..." : onNext ? "Press Enter for the next step, or ask a question" : "Your answer, or a question"}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           aria-label="Message the tutor"
@@ -118,9 +122,15 @@ export function LessonShell({ title, state, turn, transcript, writingId, statusN
           </button>
         )}
         {inputControls}
-        <button type="submit" className="ui-btn primary" aria-label="Send">
-          ↑
-        </button>
+        {onNext && !draft.trim() ? (
+          <button type="submit" className="ui-btn primary px-3" title="Go on to the next step (Enter)">
+            Next
+          </button>
+        ) : (
+          <button type="submit" className="ui-btn primary" aria-label="Send">
+            ↑
+          </button>
+        )}
       </form>
     </div>
   ) : null;

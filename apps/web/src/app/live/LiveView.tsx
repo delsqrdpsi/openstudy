@@ -1,12 +1,15 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { useLiveSession, type Offer, type Speaker } from "@/board/useLiveSession";
+import { CARRY_ON_MS, useLiveSession, type Offer, type Speaker } from "@/board/useLiveSession";
 import { isBoardId, newBoardId } from "@/board/liveProtocol";
 import { useVoice } from "@/board/useVoice";
 import { LessonShell } from "@/board/LessonShell";
 import { UsageBadge } from "@/board/UsageBadge";
 import { useBrainModels } from "@/board/useBrainModels";
+
+/** Remembers whether the lesson carries on by itself between steps ("1") or waits for Next ("0", the default). */
+const CARRY_ON_KEY = "openstudy.carryOn";
 
 /** A live lesson. The intake (topic and materials) arrives from the home page. */
 export function LiveView() {
@@ -21,7 +24,20 @@ export function LiveView() {
   });
   const { speak, estimate } = voice;
   const speaker = useMemo<Speaker>(() => ({ speak, estimateMs: estimate }), [speak, estimate]);
-  const live = useLiveSession({ speaker });
+  // Between steps the lesson waits for the student by default; they can let it carry on by itself instead.
+  const [carryOn, setCarryOn] = useState(false);
+  useEffect(() => {
+    let saved: string | null = null;
+    try {
+      saved = window.localStorage.getItem(CARRY_ON_KEY);
+    } catch {
+      /* storage unavailable */
+    }
+    // Reads browser-only state once after hydration, so the server and first client render agree.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (saved === "1") setCarryOn(true);
+  }, []);
+  const live = useLiveSession({ speaker, carryOn });
   const { models } = useBrainModels();
   useEffect(() => {
     liveRef.current = live;
@@ -51,6 +67,18 @@ export function LiveView() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [togglePause]);
+
+  const toggleCarryOn = useCallback(() => {
+    const on = !carryOn;
+    setCarryOn(on);
+    try {
+      window.localStorage.setItem(CARRY_ON_KEY, on ? "1" : "0");
+    } catch {
+      /* storage unavailable */
+    }
+    // Switched on while the tutor is already waiting: go on now.
+    if (on) liveRef.current?.next();
+  }, [carryOn]);
 
   // Stop: the lesson drops what is queued first, then the voice stops. In the
   // other order the voice's end-of-line would start the next queued line.
@@ -210,6 +238,7 @@ export function LiveView() {
       statusNote={note}
       onSay={say}
       onInterrupt={interrupt}
+      onNext={live.awaitingNext && !paused && !live.superseded ? live.next : null}
       caption={voice.caption}
       boardId={live.info?.id ?? null}
       paused={paused}
@@ -256,6 +285,15 @@ export function LiveView() {
               aria-label={voice.muted ? "Unmute tutor" : "Mute tutor"}
             >
               <SpeakerIcon off={voice.muted} />
+            </button>
+            <button
+              className={`ui-btn${carryOn ? " is-on" : ""}`}
+              onClick={toggleCarryOn}
+              title={carryOn ? `Carries on by itself ${CARRY_ON_MS / 1000} seconds after each step. Click to wait for Next instead.` : "Waits for Next after each step. Click to let the lesson carry on by itself."}
+              aria-label="Carry on by itself between steps"
+              aria-pressed={carryOn}
+            >
+              <CarryOnIcon />
             </button>
             {voice.provider === "browser" && (
               <button
@@ -331,6 +369,15 @@ function PauseIcon() {
     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
       <rect x="6" y="5" width="4" height="14" rx="1" />
       <rect x="14" y="5" width="4" height="14" rx="1" />
+    </svg>
+  );
+}
+
+function CarryOnIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+      <path d="M4 5v14l9-7z" />
+      <path d="M13 5v14l9-7z" />
     </svg>
   );
 }

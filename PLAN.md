@@ -40,7 +40,10 @@ architecture, and the order the pieces were built in.
    conversational, not a form.
 2. **Plan.** Fable turns the intake into a lesson plan. The plan is shown as
    a short outline block at the top of the board so you can see where you are.
-3. **Teach a concept.** Text, diagram, picture, narration, in parallel.
+3. **Teach a concept.** Show, then tell: a small piece goes on the board
+   (text, diagram or picture), the student gets a moment to look, then the
+   narration explains that piece. Board and voice never run at the same time,
+   because a person can read or listen, not both.
 4. **Socratic check.** After each concept the tutor asks a real question, not
    "is that clear". Your answer drives the next step:
    - right: a quick confirmation, move on;
